@@ -30,7 +30,8 @@
 
   Page -> game, in document.title:
     BOG|<n>|<state>|<seconds>|<duration>
-    state: idle, loading, playing, paused, blocked, ended, error
+    state: idle, loading, playing, paused, blocked, ad, ended, error
+          (ad: YouTube shows an ad first; clicks go through to its own Skip button)
 */
 "use strict";
 
@@ -42,6 +43,7 @@ let wantAt = 0;             // when it asked
 let media = null;           // the current player, see makeYouTube / makeFile
 let failed = false;
 let startedAt = 0;
+let lastTime = 0, movedAt = -1e9;
 
 function readHash() {
   const q = new URLSearchParams(location.hash.slice(1));
@@ -185,6 +187,8 @@ function currentState() {
   if (s === "waiting" || (s === "paused" && want.playing)) {
     // Should be playing but is not: the browser is most likely waiting for a click.
     if (!want.playing) return "paused";
+    // Not started, yet time goes by: that is an ad.
+    if (want.kind === "yt" && performance.now() - movedAt < 2500) return "ad";
     return performance.now() - startedAt > 2500 ? "blocked" : "loading";
   }
   return s;
@@ -193,8 +197,10 @@ function currentState() {
 function report() {
   const t = media?.ready ? media.time : 0;
   const d = media?.ready ? media.duration : 0;
+  if (t !== lastTime) { if (t > lastTime) movedAt = performance.now(); lastTime = t; }
   const title = ["BOG", want?.showing ?? 0, currentState(), t.toFixed(1), d.toFixed(1)].join("|");
   if (document.title !== title) document.title = title;
+  document.getElementById("shield").style.pointerEvents = currentState() === "ad" ? "none" : "auto";
 }
 
 document.getElementById("shield").addEventListener("click", () => {

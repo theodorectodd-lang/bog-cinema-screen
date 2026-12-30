@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<!-- YouTube refuses to play embeds that hide where they are embedded. -->
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>BOG|0|idle|0|0</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  #stage, #stage > *, #shield { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+  video { background: #000; object-fit: contain; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<!-- Catches the game's simulated click, so a click can start playback but never pause it. -->
+<div id="shield"></div>
+<script>
+/*
+  The cinema screen. Every player's game loads this page on the theater screen.
+
+  Game -> page, in the URL hash:
+    k    kind: "yt" (YouTube) or "file" (direct .webm/.mp4 link)
+    v    YouTube video id, or the https link
+    t    where the theater is right now, in seconds
+    p    1 = playing, 0 = paused
+    vol  0-100, this player's own volume
+    n    number of this showing; changes with every new video
+
+  Page -> game, in document.title:
+    BOG|<n>|<state>|<seconds>|<duration>
+    state: idle, loading, playing, paused, blocked, ended, error
+*/
+"use strict";
+
+const DRIFT = 2.5;          // seconds out of sync before we jump
+const stage = document.getElementById("stage");
+
+let want = null;            // what the game asked for
+let wantAt = 0;             // when it asked
+let media = null;           // the current player, see makeYouTube / makeFile
+let failed = false;
+let startedAt = 0;
+
+function readHash() {
+  const q = new URLSearchParams(location.hash.slice(1));
+  const num = (key, fallback) => {
+    const n = Number(q.get(key));
+    return q.has(key) && Number.isFinite(n) ? n : fallback;
+  };
+  return {
+    kind: q.get("k") === "file" ? "file" : "yt",
+    id: q.get("v") || "",
+    time: Math.max(0, num("t", 0)),
+    playing: q.get("p") !== "0",
+    volume: Math.min(100, Math.max(0, num("vol", 50))),
+    showing: Math.trunc(num("n", 0)),
+  };
+}
+
+function targetTime() {
+  return want.time + (want.playing ? (performance.now() - wantAt) / 1000 : 0);
+}
+
+let youTubeApi = null;
+function loadYouTubeApi() {
+  return youTubeApi ??= new Promise((resolve, reject) => {
+    window.onYouTubeIframeAPIReady = resolve;
+    const s = document.createElement("script");
+    s.src = "https://www.youtube.com/iframe_api";
+    s.onerror = () => { youTubeApi = null; reject(new Error("YouTube did not load")); };
+    document.head.append(s);
+  });
+}
+
+function makeYouTube(id, start, onFail) {
+  const el = document.createElement("div");
+  stage.append(el);
+  let player = null, ready = false, dead = false;
+
+  loadYouTubeApi().then(() => {
+    if (dead) return;
+    player = new YT.Player(el, {
+      width: "100%", height: "100%", videoId: id,
+      playerVars: {
+        autoplay: 1, controls: 0, disablekb: 1, fs: 0, rel: 0, playsinline: 1,
+        iv_load_policy: 3, start: Math.floor(start), origin: location.origin,
+      },
+      events: {
+        onReady: () => { ready = true; sync(); },
+        onStateChange: () => report(),
+        onError: () => onFail(),
+      },
+    });
+  }).catch(onFail);
+
+  return {
+    get ready() { return ready; },
+    get time() { return ready ? player.getCurrentTime() || 0 : 0; },
+    get duration() { return ready ? player.getDuration() || 0 : 0; },
+    get state() {
+      if (!ready) return "loading";
+      return { 0: "ended", 1: "playing", 2: "paused", 3: "loading" }[player.getPlayerState()] || "waiting";
+    },
+    play() { player.playVideo(); },
+    pause() { player.pauseVideo(); },
+    seek(t) { player.seekTo(t, true); },
+    volume(v) { player.setVolume(v); if (v > 0) player.unMute(); else player.mute(); },
+    destroy() { dead = true; player?.destroy?.(); stage.replaceChildren(); },
+  };
+}
+
+function makeFile(url, start, onFail) {
+  const el = document.createElement("video");
+  let safe = false;
+  try { safe = new URL(url).protocol === "https:"; } catch { /* not a link */ }
+  if (!safe) { queueMicrotask(onFail); }
+
+  el.playsInline = true;
+  el.preload = "auto";
+  el.addEventListener("loadedmetadata", () => { el.currentTime = start; sync(); });
+  el.addEventListener("error", onFail);
+  if (safe) el.src = url;
+  stage.append(el);
+
+  return {
+    get ready() { return el.readyState >= 1; },
+    get time() { return el.currentTime; },
+    get duration() { return Number.isFinite(el.duration) ? el.duration : 0; },
+    get state() {
+      if (el.ended) return "ended";
+      if (el.readyState < 1) return "loading";
+      return el.paused ? "waiting" : "playing";
+    },
+    play() { el.play().catch(() => {}); },
+    pause() { el.pause(); },
+    seek(t) { el.currentTime = t; },
+    volume(v) { el.volume = v / 100; el.muted = v === 0; },
+    destroy() { el.removeAttribute("src"); el.load(); stage.replaceChildren(); },
+  };
+}
+
+function applyHash() {
+  const next = readHash();
+  const changed = !want || next.id !== want.id || next.kind !== want.kind || next.showing !== want.showing;
+  want = next;
+  wantAt = performance.now();
+
+  if (changed) {
+    media?.destroy();
+    media = null;
+    failed = false;
+    startedAt = performance.now();
+    if (want.id) {
+      const make = want.kind === "file" ? makeFile : makeYouTube;
+      const showing = want.showing;
+      media = make(want.id, want.time, () => {
+        if (want.showing === showing) { failed = true; report(); }
+      });
+    }
+  }
+  sync();
+}
+
+function sync() {
+  if (!media?.ready || failed) return report();
+  media.volume(want.volume);
+
+  const length = media.duration;
+  const target = targetTime();
+  const pastEnd = length > 0 && target >= length - 0.5;
+
+  if (!pastEnd && media.state !== "loading" && Math.abs(media.time - target) > DRIFT) media.seek(target);
+  if (!want.playing) { if (media.state === "playing") media.pause(); }
+  else if (!pastEnd && media.state !== "playing" && media.state !== "loading") media.play();
+  report();
+}
+
+function currentState() {
+  if (!want?.id) return "idle";
+  if (failed) return "error";
+  if (!media) return "loading";
+  const s = media.state;
+  if (s === "waiting" || (s === "paused" && want.playing)) {
+    // Should be playing but is not: the browser is most likely waiting for a click.
+    if (!want.playing) return "paused";
+    return performance.now() - startedAt > 2500 ? "blocked" : "loading";
+  }
+  return s;
+}
+
+function report() {
+  const t = media?.ready ? media.time : 0;
+  const d = media?.ready ? media.duration : 0;
+  const title = ["BOG", want?.showing ?? 0, currentState(), t.toFixed(1), d.toFixed(1)].join("|");
+  if (document.title !== title) document.title = title;
+}
+
+document.getElementById("shield").addEventListener("click", () => {
+  if (media?.ready && want.playing) media.play();
+});
+addEventListener("hashchange", applyHash);
+setInterval(sync, 1000);
+applyHash();
+</script>
+</body>
+</html>

@@ -10,6 +10,8 @@
   html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
   #stage, #stage > *, #shield { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
   video { background: #000; object-fit: contain; }
+  /* The corner with the Skip button of an ad in the middle of a video, which looks like it's just playing */
+  #shield { clip-path: polygon(0 0, 100% 0, 100% calc(100% - 200px), calc(100% - 280px) calc(100% - 200px), calc(100% - 280px) 100%, 0 100%); }
 </style>
 </head>
 <body>
@@ -27,11 +29,13 @@
     p    1 = playing, 0 = paused
     vol  0-100, this player's own volume
     n    number of this showing; changes with every new video
+    cc   1 = captions on, for this player only
 
   Page -> game, in document.title:
-    BOG|<n>|<state>|<seconds>|<duration>
+    BOG|<n>|<state>|<seconds>|<duration>|<captions>
     state: idle, loading, playing, paused, blocked, ad, ended, error
           (ad: YouTube shows an ad first; clicks go through to its own Skip button)
+    captions: off, on, none (they're wanted, but this video has none)
 */
 "use strict";
 
@@ -58,6 +62,7 @@ function readHash() {
     playing: q.get("p") !== "0",
     volume: Math.min(100, Math.max(0, num("vol", 50))),
     showing: Math.trunc(num("n", 0)),
+    captions: num("cc", 0) === 1,
   };
 }
 
@@ -80,6 +85,21 @@ function makeYouTube(id, start, onFail) {
   const el = document.createElement("div");
   stage.append(el);
   let player = null, ready = false, dead = false;
+  let captionsOn = false, chosen = null, askedAt = 0;
+
+  // The list only comes after the captions have loaded. English if there is any, else whatever the video has.
+  function chooseTrack() {
+    if (chosen) return;
+    const all = player.getOption?.("captions", "tracklist") || [];
+    if (!all.length) {
+      // Automatic captions aren't in the list. YouTube picks those itself.
+      const auto = player.getOption?.("captions", "track");
+      if (auto?.languageCode) chosen = auto;
+      return;
+    }
+    chosen = all.find(x => x.languageCode?.startsWith("en") && x.kind !== "asr") || all.find(x => x.languageCode?.startsWith("en")) || all[0];
+    player.setOption("captions", "track", chosen);
+  }
 
   loadYouTubeApi().then(() => {
     if (dead) return;
@@ -109,6 +129,18 @@ function makeYouTube(id, start, onFail) {
     pause() { player.pauseVideo(); },
     seek(t) { player.seekTo(t, true); },
     volume(v) { player.setVolume(v); if (v > 0) player.unMute(); else player.mute(); },
+    captions(on) {
+      if (on !== captionsOn) {
+        captionsOn = on;
+        chosen = null;
+        askedAt = performance.now();
+        if (on) player.loadModule("captions");
+      }
+      if (on) chooseTrack();
+      // YouTube turns them on by itself for people who have the sound off.
+      else if (player.getOptions?.()?.includes("captions")) player.unloadModule("captions");
+    },
+    get captioned() { return !captionsOn ? "off" : chosen || performance.now() - askedAt < 6000 ? "on" : "none"; },
     destroy() { dead = true; player?.destroy?.(); stage.replaceChildren(); },
   };
 }
@@ -168,6 +200,8 @@ function applyHash() {
 function sync() {
   if (!media?.ready || failed) return report();
   media.volume(want.volume);
+  // Not during the ad: the list would be the ad's.
+  if (media.captions && media.state === "playing") media.captions(want.captions);
 
   const length = media.duration;
   const target = targetTime();
@@ -198,7 +232,7 @@ function report() {
   const t = media?.ready ? media.time : 0;
   const d = media?.ready ? media.duration : 0;
   if (t !== lastTime) { if (t > lastTime) movedAt = performance.now(); lastTime = t; }
-  const title = ["BOG", want?.showing ?? 0, currentState(), t.toFixed(1), d.toFixed(1)].join("|");
+  const title = ["BOG", want?.showing ?? 0, currentState(), t.toFixed(1), d.toFixed(1), media?.captioned ?? "off"].join("|");
   if (document.title !== title) document.title = title;
   document.getElementById("shield").style.pointerEvents = currentState() === "ad" ? "none" : "auto";
 }

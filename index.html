@@ -12,6 +12,22 @@
   video { background: #000; object-fit: contain; }
   /* The corner with the Skip button of an ad in the middle of a video, which looks like it's just playing */
   #shield { clip-path: polygon(0 0, 100% 0, 100% calc(100% - 200px), calc(100% - 280px) calc(100% - 200px), calc(100% - 280px) 100%, 0 100%); }
+
+  /* SoundCloud: a music channel on a TV. The real player is behind it. */
+  .tv { background: #0b0b0c; color: #e9e6e0; font-family: Roboto, "Helvetica Neue", Arial, sans-serif; overflow: hidden; }
+  .tv > * { position: absolute; }
+  .tv canvas { inset: 0; width: 100%; height: 100%; opacity: .5; animation: drift 70s ease-in-out infinite alternate; }
+  @keyframes drift { from { transform: scale(1.12) translate(-3%, -2%); } to { transform: scale(1.3) translate(4%, 3%); } }
+  .tv .art { left: 9vw; top: 17vh; width: 58vh; height: 58vh; object-fit: cover; background: #161617; box-shadow: 0 2vh 7vh #000c; }
+  .tv .words { left: calc(9vw + 64vh); right: 7vw; top: 17vh; height: 58vh; display: flex; flex-direction: column; justify-content: center; }
+  .tv .song { font-size: 7.4vh; font-weight: 700; line-height: 1.14; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+  .tv .artist { margin-top: 2.4vh; font-size: 4.4vh; color: #b9b4aa; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tv .line { left: 9vw; right: 7vw; bottom: 13vh; height: .6vh; background: #fff3; }
+  .tv .done { height: 100%; width: 0; background: #e9e6e0; }
+  .tv .at, .tv .from { bottom: 7.4vh; font-size: 3vh; color: #b9b4aa; font-variant-numeric: tabular-nums; }
+  .tv .at { left: 9vw; }
+  .tv .from { right: 7vw; }
+  .tv .glass { inset: 0; background: repeating-linear-gradient(#0000 0 .28vh, #0003 .28vh .56vh), radial-gradient(ellipse at center, #0000 55%, #000a 100%); }
 </style>
 </head>
 <body>
@@ -23,8 +39,8 @@
   The cinema screen. Every player's game loads this page on the theater screen.
 
   Game -> page, in the URL hash:
-    k    kind: "yt" (YouTube) or "file" (direct .webm/.mp4 link)
-    v    YouTube video id, or the https link
+    k    kind: "yt" (YouTube), "sc" (SoundCloud) or "file" (direct .webm/.mp4 link)
+    v    YouTube video id, SoundCloud "artist/track", or the https link
     t    where the theater is right now, in seconds
     p    1 = playing, 0 = paused
     vol  0-100, this player's own volume
@@ -44,7 +60,7 @@ const stage = document.getElementById("stage");
 
 let want = null;            // what the game asked for
 let wantAt = 0;             // when it asked
-let media = null;           // the current player, see makeYouTube / makeFile
+let media = null;           // the current player, see makeYouTube / makeSoundCloud / makeFile
 let failed = false;
 let startedAt = 0;
 let lastTime = 0, movedAt = -1e9;
@@ -56,7 +72,7 @@ function readHash() {
     return q.has(key) && Number.isFinite(n) ? n : fallback;
   };
   return {
-    kind: q.get("k") === "file" ? "file" : "yt",
+    kind: ["file", "sc"].includes(q.get("k")) ? q.get("k") : "yt",
     id: q.get("v") || "",
     time: Math.max(0, num("t", 0)),
     playing: q.get("p") !== "0",
@@ -86,6 +102,13 @@ function makeYouTube(id, start, onFail) {
   stage.append(el);
   let player = null, ready = false, dead = false;
   let captionsOn = false, chosen = null, askedAt = 0;
+  // A live stream has no start or length to go by: everyone just watches what's on now.
+  let live = false, edge = null, jumpedAt = -1e9, stoppedAt = 0, lasted = 0;
+
+  function isLive() {
+    if (!live && ready && player.getVideoData?.()?.isLive) live = true;
+    return live;
+  }
 
   // The list only comes after the captions have loaded. English if there is any, else whatever the video has.
   function chooseTrack() {
@@ -120,7 +143,28 @@ function makeYouTube(id, start, onFail) {
   return {
     get ready() { return ready; },
     get time() { return ready ? player.getCurrentTime() || 0 : 0; },
-    get duration() { return ready ? player.getDuration() || 0 : 0; },
+    // Nothing for a live stream, until it's over. Then it's how long it was on here, so the game goes on to the next.
+    get duration() { return isLive() ? lasted : ready ? player.getDuration() || 0 : 0; },
+    get live() { return isLive(); },
+    followLive() {
+      const now = performance.now(), state = player.getPlayerState();
+      if (state !== 0) stoppedAt = 0;
+      else if (!stoppedAt) stoppedAt = now;
+      else if (!lasted && now - stoppedAt > 8000) lasted = Math.max(1, targetTime());
+      if (lasted || state === 0) return;
+      if (state === 1) {
+        // Somebody who comes in later starts too far back, and after a hiccup it stays behind.
+        const place = player.getCurrentTime() - now / 1000;
+        if (edge === null ? start > 1 : place < edge - 15) {
+          if (now - jumpedAt < 15000) return;
+          jumpedAt = now;
+          edge = -Infinity;
+          player.seekTo(player.getDuration(), true);
+        }
+        else edge = Math.max(edge ?? place, place);
+      }
+      else if (state !== 3) player.playVideo();
+    },
     get state() {
       if (!ready) return "loading";
       return { 0: "ended", 1: "playing", 2: "paused", 3: "loading" }[player.getPlayerState()] || "waiting";
@@ -142,6 +186,98 @@ function makeYouTube(id, start, onFail) {
     },
     get captioned() { return !captionsOn ? "off" : chosen || performance.now() - askedAt < 6000 ? "on" : "none"; },
     destroy() { dead = true; player?.destroy?.(); stage.replaceChildren(); },
+  };
+}
+
+let soundCloudApi = null;
+function loadSoundCloudApi() {
+  return soundCloudApi ??= new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = "https://w.soundcloud.com/player/api.js";
+    s.onload = resolve;
+    s.onerror = () => { soundCloudApi = null; reject(new Error("SoundCloud did not load")); };
+    document.head.append(s);
+  });
+}
+
+const clock = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+
+// What you see while a track plays: the artwork, what it is and how far it is.
+function makeTv() {
+  const root = document.createElement("div");
+  root.className = "tv";
+  const add = (tag, name, to = root) => { const e = document.createElement(tag); e.className = name; to.append(e); return e; };
+  const back = add("canvas", ""), art = add("img", "art"), words = add("div", "words");
+  const song = add("div", "song", words), artist = add("div", "artist", words);
+  const done = add("div", "done", add("div", "line")), at = add("div", "at");
+  add("div", "from").textContent = "SoundCloud";
+  add("div", "glass");
+  // Small and blurred once, then stretched, so it costs next to nothing.
+  back.width = 96; back.height = 54;
+  art.style.visibility = "hidden";
+  art.onload = () => {
+    art.style.visibility = "";
+    const paint = back.getContext("2d");
+    paint.filter = "blur(4px)";
+    paint.drawImage(art, -8, -29, 112, 112);
+  };
+  return {
+    root,
+    show(sound) {
+      song.textContent = sound?.title || "";
+      artist.textContent = sound?.publisher_metadata?.artist || sound?.user?.username || "";
+      const picture = sound?.artwork_url || sound?.user?.avatar_url || "";
+      if (/^https:\/\/[\w.-]+\.sndcdn\.com\//.test(picture)) art.src = picture.replace(/-large(?=\.\w+)/, "-t500x500");
+    },
+    tick(time, duration) {
+      done.style.width = `${duration > 0 ? Math.min(100, time / duration * 100) : 0}%`;
+      at.textContent = duration > 0 ? `${clock(time)} / ${clock(duration)}` : "";
+    },
+  };
+}
+
+// One track. The widget plays it, the TV picture is in front of it.
+function makeSoundCloud(id, start, onFail) {
+  let widget = null, ready = false, dead = false;
+  let state = "waiting", time = 0, duration = 0;
+
+  if (!/^[\w-]+\/[\w-]+(\/s-\w+)?$/.test(id)) queueMicrotask(onFail);
+  else loadSoundCloudApi().then(() => {
+    if (dead) return;
+    const el = document.createElement("iframe");
+    el.allow = "autoplay";
+    el.src = "https://w.soundcloud.com/player/?" + new URLSearchParams({
+      url: "https://soundcloud.com/" + id, visual: false, auto_play: false, hide_related: true,
+      show_comments: false, show_reposts: false, show_teaser: false, buying: false, sharing: false, download: false,
+    });
+    const tv = makeTv();
+    stage.append(el, tv.root);
+    widget = SC.Widget(el);
+    const on = (event, then) => widget.bind(SC.Widget.Events[event], x => { if (!dead) { then(x); report(); } });
+    on("READY", () => {
+      widget.getCurrentSound(sound => tv.show(sound));
+      widget.getDuration(ms => { if (!dead) { duration = ms / 1000; ready = true; tv.tick(time, duration); sync(); } });
+    });
+    on("PLAY", () => { state = "playing"; });
+    on("PAUSE", () => { if (state !== "ended") state = "paused"; });
+    on("FINISH", () => { state = "ended"; });
+    on("PLAY_PROGRESS", x => { time = x.currentPosition / 1000; tv.tick(time, duration); });
+    on("ERROR", onFail);
+  }).catch(onFail);
+
+  return {
+    get ready() { return ready; },
+    get time() { return time; },
+    get duration() { return duration; },
+    get state() { return ready ? state : "loading"; },
+    // Once a track has finished the widget doesn't start it again.
+    oneTime: true,
+    play() { widget.play(); },
+    pause() { widget.pause(); },
+    // The widget only says where it is while it plays, so remember where we sent it.
+    seek(t) { time = t; widget.seekTo(t * 1000); },
+    volume(v) { widget.setVolume(v); },
+    destroy() { dead = true; stage.replaceChildren(); },
   };
 }
 
@@ -181,20 +317,21 @@ function applyHash() {
   want = next;
   wantAt = performance.now();
 
-  if (changed) {
-    media?.destroy();
-    media = null;
-    failed = false;
-    startedAt = performance.now();
-    if (want.id) {
-      const make = want.kind === "file" ? makeFile : makeYouTube;
-      const showing = want.showing;
-      media = make(want.id, want.time, () => {
-        if (want.showing === showing) { failed = true; report(); }
-      });
-    }
-  }
+  if (changed) load();
   sync();
+}
+
+function load() {
+  media?.destroy();
+  media = null;
+  failed = false;
+  startedAt = performance.now();
+  if (!want.id) return;
+  const make = { file: makeFile, sc: makeSoundCloud, yt: makeYouTube }[want.kind];
+  const showing = want.showing;
+  media = make(want.id, targetTime(), () => {
+    if (want.showing === showing) { failed = true; report(); }
+  });
 }
 
 function sync() {
@@ -203,9 +340,13 @@ function sync() {
   // Not during the ad: the list would be the ad's.
   if (media.captions && media.state === "playing") media.captions(want.captions);
 
+  if (media.live) { if (want.playing) media.followLive(); else media.pause(); return report(); }
+
   const length = media.duration;
   const target = targetTime();
   const pastEnd = length > 0 && target >= length - 0.5;
+
+  if (media.oneTime && media.state === "ended" && want.playing && !pastEnd) { load(); return report(); }
 
   if (!pastEnd && media.state !== "loading" && Math.abs(media.time - target) > DRIFT) media.seek(target);
   if (!want.playing) { if (media.state === "playing") media.pause(); }
@@ -243,6 +384,14 @@ document.getElementById("shield").addEventListener("click", () => {
 addEventListener("hashchange", applyHash);
 setInterval(sync, 1000);
 applyHash();
+</script>
+<script>
+// Inside frame.html the game only sees the title of that page
+if (parent !== window) {
+  const tell = () => parent.postMessage(document.title, "*");
+  new MutationObserver(tell).observe(document.querySelector("title"), { childList: true });
+  tell();
+}
 </script>
 </body>
 </html>

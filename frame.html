@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>Cinema screen</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+</style>
+</head>
+<body>
+<script>
+/*
+  The cinema screen, loaded through rawgit.hack. YouTube looks at the address of the page right around its player: at github.io
+  there are ads, there aren't any. Opened by itself that page starts with a notice, inside this one it doesn't.
+
+  ?c=<commit>   which version of index.html in our public repo
+  The part after # goes on to that page, and its title comes back. See index.html for both.
+*/
+"use strict";
+const version = new URLSearchParams(location.search).get("c") || "";
+if (/^[0-9a-f]{40}$/.test(version)) {
+  const page = `https://rawcdn.githack.com/theodorectodd-lang/bog-cinema-screen/${version}/index.html`;
+  const frame = document.createElement("iframe");
+  frame.allow = "autoplay; encrypted-media";
+  frame.src = page + location.hash;
+  document.body.append(frame);
+  addEventListener("hashchange", () => frame.contentWindow.location.replace(page + location.hash));
+  addEventListener("message", e => {
+    if (e.source === frame.contentWindow && typeof e.data === "string" && e.data.startsWith("BOG|")) document.title = e.data.slice(0, 200);
+  });
+}
+</script>
+</body>
+</html>

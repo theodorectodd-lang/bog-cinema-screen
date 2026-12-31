@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Twitch for Midnight Pier</title>
+<style>
+  body { margin: 0; background: #0b0b0c; color: #e9e6e0; font: 17px/1.55 Roboto, "Segoe UI", "Helvetica Neue", Arial, sans-serif; }
+  main { max-width: 620px; margin: 0 auto; padding: 56px 20px; }
+  h1 { font-size: 30px; font-weight: 600; margin: 0 0 8px; }
+  h2 { font-size: 19px; font-weight: 600; margin: 40px 0 8px; }
+  p, ol { margin: 0 0 14px; color: #c9c4ba; }
+  ol { padding-left: 22px; }
+  li { margin-bottom: 6px; }
+  .get { display: inline-block; margin: 18px 0 22px; padding: 13px 26px; background: #e9e6e0; color: #0b0b0c; font-weight: 600; text-decoration: none; }
+  .get:hover, .get:focus-visible { background: #fff; }
+  .note { display: none; }
+  .other .note { display: block; }
+  .other .get { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Twitch for Midnight Pier</h1>
+  <p>The browser inside the game can't play Twitch. This small program plays it for the cinema screens. You only need it once.</p>
+  <p class="note">This download is for Windows. Open this page on the computer you play on.</p>
+  <a class="get" href="MidnightPierTwitch.cmd" download>Download for Windows</a>
+  <ol>
+    <li>Open the file you downloaded and press Enter.</li>
+    <li>Go back to the game. Twitch starts by itself.</li>
+  </ol>
+  <p>Your browser or Windows may warn you, because the file isn't from a known company. You can open it in Notepad first: it's plain text, so you can read everything it does.</p>
+
+  <h2>What it does</h2>
+  <p>It starts with Windows and waits. When a cinema you're in shows Twitch, it opens Chrome or Edge in the background, and closes it again after you leave. It has its own empty browser profile, so it doesn't see your logins or your history. It only listens to this game's page, on your own computer, and sends nothing to anyone else.</p>
+
+  <h2>Removing it</h2>
+  <p>Open the same file again, type R and press Enter.</p>
+</main>
+<script>if (!/Windows/.test(navigator.userAgent)) document.body.className = "other";</script>
+</body>
+</html>
